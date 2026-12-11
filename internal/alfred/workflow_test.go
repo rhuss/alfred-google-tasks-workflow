@@ -3,6 +3,7 @@ package alfred
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	aw "github.com/deanishe/awgo"
@@ -293,3 +294,47 @@ func TestExtractAccountPrefix_SingleAccount_PreservesContext(t *testing.T) {
 	}
 }
 
+// TestCommandItems_CarryTargetedAccount verifies that items whose arg is a
+// cmd: action (login, logout, open, list) propagate the targeted account
+// via the accountName variable. Without it, the Run Script resolves the
+// default account, so "gt @work login" would silently act on personal.
+func TestCommandItems_CarryTargetedAccount(t *testing.T) {
+	render := map[string]func(w *Workflow){
+		"showHelp":           func(w *Workflow) { w.showHelp() },
+		"showLoginPreview":   func(w *Workflow) { w.showLoginPreview() },
+		"showCommandPreview": func(w *Workflow) { w.showCommandPreview("Logout", "Remove stored credentials", "cmd:logout") },
+		"requireAuth":        func(w *Workflow) { w.requireAuth() },
+	}
+
+	for name, fn := range render {
+		t.Run(name, func(t *testing.T) {
+			w := newTestWorkflow(t)
+			w.AccountConfig = createTestAccountConfig(w.AccountCtx.DataDir)
+			w.AccountCtx = &auth.AccountContext{
+				Name:    "work",
+				DataDir: filepath.Join(t.TempDir(), "work"),
+			}
+			w.accountTargeted = true
+
+			fn(w)
+
+			found := 0
+			for _, it := range w.WF.Feedback.Items {
+				data, err := it.MarshalJSON()
+				if err != nil {
+					t.Fatalf("marshal item: %v", err)
+				}
+				if !strings.Contains(string(data), `"arg":"cmd:`) {
+					continue
+				}
+				found++
+				if got := it.Vars()["accountName"]; got != "work" {
+					t.Errorf("item %s: accountName = %q, want %q", data, got, "work")
+				}
+			}
+			if found == 0 {
+				t.Fatalf("%s rendered no cmd: items", name)
+			}
+		})
+	}
+}

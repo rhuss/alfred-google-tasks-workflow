@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -215,25 +216,25 @@ func (w *Workflow) showHelp() {
 		prefix = fmt.Sprintf("gt @%s", w.AccountCtx.Name)
 	}
 
-	w.WF.NewItem(prefix + " login").
+	w.withAccount(w.WF.NewItem(prefix + " login").
 		Subtitle("Authenticate with Google Tasks").
 		Arg("cmd:login").
-		Valid(true)
+		Valid(true))
 	w.WF.NewItem(prefix + " add <task>").
 		Subtitle("Add a new task (supports dates and #ListName)").
 		Valid(false)
-	w.WF.NewItem(prefix + " list").
+	w.withAccount(w.WF.NewItem(prefix + " list").
 		Subtitle("List your tasks grouped by timeframe").
 		Arg("cmd:list").
-		Valid(true)
-	w.WF.NewItem(prefix + " open").
+		Valid(true))
+	w.withAccount(w.WF.NewItem(prefix + " open").
 		Subtitle("Open Google Tasks in your browser").
 		Arg("cmd:open").
-		Valid(true)
-	w.WF.NewItem(prefix + " logout").
+		Valid(true))
+	w.withAccount(w.WF.NewItem(prefix + " logout").
 		Subtitle("Remove stored credentials").
 		Arg("cmd:logout").
-		Valid(true)
+		Valid(true))
 
 	// In multi-account mode, show the @account syntax hint
 	if w.AccountConfig != nil && !w.accountTargeted {
@@ -369,25 +370,62 @@ func (w *Workflow) showLoginPreview() {
 			Icon(aw.IconInfo).
 			Valid(false)
 	} else {
-		w.WF.NewItem("Login to Google Tasks").
+		w.withAccount(w.WF.NewItem("Login to Google Tasks").
 			Subtitle("Press Enter to start authentication").
 			Arg("cmd:login").
 			Icon(iconComplete).
-			Valid(true)
+			Valid(true))
 	}
 	w.WF.SendFeedback()
 }
 
 func (w *Workflow) showCommandPreview(title, subtitle, arg string) {
-	w.WF.NewItem(title).
+	w.withAccount(w.WF.NewItem(title).
 		Subtitle(subtitle).
 		Arg(arg).
 		Icon(iconComplete).
-		Valid(true)
+		Valid(true))
 	w.WF.SendFeedback()
 }
 
-// handleLogin initiates the OAuth flow.
+// withAccount tags an item with the active account so that the Run Script
+// action resolves the same account (see resolveAccountFromEnv). Without it,
+// actions such as "gt @work login" run against the default account.
+func (w *Workflow) withAccount(it *aw.Item) *aw.Item {
+	if w.AccountConfig != nil && w.AccountCtx != nil && w.AccountCtx.Name != "" {
+		it.Var("accountName", w.AccountCtx.Name)
+	}
+	return it
+}
+
+// loginJobName returns the background job name for an account's OAuth flow.
+func loginJobName(account string) string {
+	if account == "" {
+		return "login"
+	}
+	return "login-" + account
+}
+
+// startLogin runs the OAuth flow ("action cmd:login-flow") as a detached
+// background job so the Alfred Run Script returns at once. Alfred runs script
+// instances one at a time, so a flow blocked on a callback that never comes
+// (closed tab, blocked app) would hold back a retry until it times out.
+// A flow still pending for the same account is stopped first.
+func (w *Workflow) startLogin(exe string) error {
+	job := loginJobName(w.AccountCtx.Name)
+	if w.WF.IsRunning(job) {
+		_ = w.WF.Kill(job)
+	}
+
+	cmd := exec.Command(exe, "action", "cmd:login-flow")
+	cmd.Env = os.Environ()
+	if w.AccountCtx.Name != "" {
+		cmd.Env = append(cmd.Env, "accountName="+w.AccountCtx.Name)
+	}
+	return w.WF.RunInBackground(job, cmd)
+}
+
+// handleLogin runs the OAuth flow and blocks until it completes.
 func (w *Workflow) handleLogin() {
 	// Check if already authenticated
 	if auth.TokenExists(w.AccountCtx.DataDir) {
@@ -438,11 +476,11 @@ func (w *Workflow) requireAuth() bool {
 		if w.AccountConfig != nil && w.AccountCtx.Name != "" {
 			loginHint = fmt.Sprintf("Press Enter to authenticate the %s account", w.AccountCtx.Name)
 		}
-		w.WF.NewItem("Not authenticated").
+		w.withAccount(w.WF.NewItem("Not authenticated").
 			Subtitle(loginHint).
 			Arg("cmd:login").
 			Icon(aw.IconError).
-			Valid(true)
+			Valid(true))
 		w.WF.SendFeedback()
 		return false
 	}
@@ -1028,6 +1066,14 @@ func (w *Workflow) handleAction(args []string) {
 	if strings.HasPrefix(actionArg, "cmd:") {
 		switch actionArg[4:] {
 		case "login":
+			exe, err := os.Executable()
+			if err == nil {
+				err = w.startLogin(exe)
+			}
+			if err != nil {
+				NotifyError("Google Tasks", fmt.Sprintf("Login failed: %v", err))
+			}
+		case "login-flow":
 			w.handleLogin()
 		case "logout":
 			w.handleLogout()
