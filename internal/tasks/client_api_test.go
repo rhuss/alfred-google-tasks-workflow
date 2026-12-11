@@ -184,3 +184,35 @@ func TestGetTaskList(t *testing.T) {
 		})
 	}
 }
+
+// TestListTasks_IncludesAssignedTasks verifies that tasks assigned to the
+// user from Google Docs or Chat are listed. The Tasks API omits them unless
+// the request sets showAssigned=true.
+func TestListTasks_IncludesAssignedTasks(t *testing.T) {
+	client, server := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		items := []*taskapi.Task{{Id: "own", Title: "Own task"}}
+		if r.URL.Query().Get("showAssigned") == "true" {
+			items = append(items, &taskapi.Task{
+				Id:             "assigned",
+				Title:          "Task assigned from a Doc",
+				AssignmentInfo: &taskapi.AssignmentInfo{SurfaceType: "DOCUMENT"},
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(&taskapi.Tasks{Items: items})
+	}))
+	defer server.Close()
+
+	got, err := client.ListTasks("list1")
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
+	}
+
+	ids := map[string]bool{}
+	for _, task := range got {
+		ids[task.Id] = true
+	}
+	if !ids["own"] || !ids["assigned"] {
+		t.Fatalf("ListTasks returned %v, want both the own and the assigned task", ids)
+	}
+}

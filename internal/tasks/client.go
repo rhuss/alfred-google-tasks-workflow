@@ -72,7 +72,9 @@ func (c *Client) CreateTaskList(title string) (*tasks.TaskList, error) {
 	return created, nil
 }
 
-// ListTasks returns all incomplete tasks from a task list.
+// ListTasks returns all incomplete tasks from a task list, including tasks
+// assigned to the user from Google Docs or Chat (omitted by the API unless
+// showAssigned is set).
 func (c *Client) ListTasks(listID string) ([]*tasks.Task, error) {
 	var allTasks []*tasks.Task
 	pageToken := ""
@@ -81,7 +83,8 @@ func (c *Client) ListTasks(listID string) ([]*tasks.Task, error) {
 		call := c.service.Tasks.List(listID).
 			MaxResults(100).
 			ShowCompleted(false).
-			ShowHidden(false)
+			ShowHidden(false).
+			ShowAssigned(true)
 		if pageToken != "" {
 			call = call.PageToken(pageToken)
 		}
